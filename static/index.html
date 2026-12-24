@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gestão Pro</title>
+<style>
+  :root { --bg:#0f1419; --card:#171e26; --line:#26313d; --text:#e6edf3; --muted:#8b98a5; --accent:#3fb6a8; --warn:#e3b341; --bad:#f0716b; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--bg); color:var(--text); }
+  header { display:flex; align-items:center; justify-content:space-between; padding:14px 24px; border-bottom:1px solid var(--line); }
+  header h1 { font-size:17px; margin:0; letter-spacing:.3px; }
+  header input { width:280px; }
+  nav { display:flex; gap:4px; padding:10px 24px; border-bottom:1px solid var(--line); }
+  nav button { background:none; border:0; color:var(--muted); padding:8px 12px; border-radius:6px; cursor:pointer; font:inherit; }
+  nav button.on { background:var(--card); color:var(--text); }
+  main { padding:24px; max-width:1100px; margin:0 auto; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(240px, 1fr)); gap:16px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; }
+  .kpi { font-size:28px; font-weight:600; }
+  .muted { color:var(--muted); }
+  table { width:100%; border-collapse:collapse; }
+  th, td { text-align:left; padding:8px; border-bottom:1px solid var(--line); }
+  th { color:var(--muted); font-weight:500; }
+  input, select { background:#0c1116; border:1px solid var(--line); color:var(--text); padding:8px 10px; border-radius:6px; font:inherit; }
+  button.primary { background:var(--accent); color:#05211e; border:0; padding:8px 14px; border-radius:6px; font-weight:600; cursor:pointer; }
+  form { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:16px; }
+  .low { color:var(--warn); } .err { color:var(--bad); }
+  section { display:none; } section.on { display:block; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Gestão Pro</h1>
+  <input id="key" type="password" placeholder="Chave de API" autocomplete="off">
+</header>
+<nav>
+  <button data-tab="painel" class="on">Painel</button>
+  <button data-tab="produtos">Produtos e estoque</button>
+  <button data-tab="vendas">Vendas e NF-e</button>
+  <button data-tab="agenda">Agenda</button>
+</nav>
+<main>
+  <p id="msg" class="muted"></p>
+
+  <section id="painel" class="on">
+    <div class="grid">
+      <div class="card"><div class="muted">Vendas hoje</div><div class="kpi" id="k-vendas">-</div></div>
+      <div class="card"><div class="muted">Faturamento hoje</div><div class="kpi" id="k-total">-</div></div>
+      <div class="card"><div class="muted">Itens com estoque baixo</div><div class="kpi low" id="k-baixo">-</div></div>
+      <div class="card"><div class="muted">Compromissos hoje</div><div class="kpi" id="k-agenda">-</div></div>
+    </div>
+  </section>
+
+  <section id="produtos">
+    <form id="f-prod">
+      <input name="sku" placeholder="SKU" required>
+      <input name="nome" placeholder="Nome" required>
+      <input name="ncm" placeholder="NCM (8 dígitos)" value="00000000">
+      <input name="preco" placeholder="Preço (R$)" required>
+      <button class="primary">Cadastrar</button>
+    </form>
+    <form id="f-mov">
+      <select name="produto_id" id="sel-prod"></select>
+      <select name="tipo"><option value="entrada">Entrada</option><option value="saida">Saída</option><option value="ajuste">Ajuste</option></select>
+      <input name="quantidade" type="number" min="0" placeholder="Quantidade" required>
+      <input name="motivo" placeholder="Motivo">
+      <button class="primary">Lançar movimento</button>
+    </form>
+    <div class="card"><table><thead><tr><th>SKU</th><th>Produto</th><th>Preço</th><th>Estoque</th><th>Mínimo</th></tr></thead><tbody id="t-prod"></tbody></table></div>
+  </section>
+
+  <section id="vendas">
+    <form id="f-venda">
+      <select name="produto_id" id="sel-prod2"></select>
+      <input name="quantidade" type="number" min="1" value="1" required>
+      <button class="primary">Registrar venda</button>
+    </form>
+    <div class="card" id="venda-res"><span class="muted">Depois da venda, gere a NF-e por aqui.</span></div>
+  </section>
+
+  <section id="agenda">
+    <form id="f-ag">
+      <input name="servico" placeholder="Serviço" required>
+      <input name="recurso" placeholder="Profissional ou sala" required>
+      <input name="inicio" type="datetime-local" required>
+      <input name="fim" type="datetime-local" required>
+      <button class="primary">Agendar</button>
+    </form>
+    <div class="card"><table><thead><tr><th>Início</th><th>Fim</th><th>Serviço</th><th>Recurso</th><th>Status</th></tr></thead><tbody id="t-ag"></tbody></table></div>
+  </section>
+</main>
+<script>
+const $ = (s) => document.querySelector(s);
+const brl = (c) => (c / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+let KEY = sessionStorage.getItem("gp_key") || "";
+$("#key").value = KEY;
+$("#key").onchange = (e) => { KEY = e.target.value.trim(); sessionStorage.setItem("gp_key", KEY); load(); };
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, { ...opts, headers: { "Content-Type": "application/json", "X-API-Key": KEY } });
+  const data = r.headers.get("content-type")?.includes("json") ? await r.json() : await r.text();
+  if (!r.ok) throw new Error(data.detail ? (typeof data.detail === "string" ? data.detail : "dados inválidos") : r.status);
+  return data;
+}
+const say = (t, bad) => { $("#msg").textContent = t; $("#msg").className = bad ? "err" : "muted"; };
+
+document.querySelectorAll("nav button").forEach((b) => b.onclick = () => {
+  document.querySelectorAll("nav button, section").forEach((x) => x.classList.remove("on"));
+  b.classList.add("on"); $("#" + b.dataset.tab).classList.add("on");
+});
+
+async function load() {
+  if (!KEY) return say("Informe a chave de API para começar.");
+  try {
+    const p = await api("/painel");
+    $("#k-vendas").textContent = p.vendas.quantidade;
+    $("#k-total").textContent = brl(p.vendas.total_centavos);
+    $("#k-baixo").textContent = p.estoque_baixo.length;
+    $("#k-agenda").textContent = p.agenda.length;
+    const prods = await api("/produtos");
+    $("#t-prod").innerHTML = prods.map((x) => `<tr><td>${esc(x.sku)}</td><td>${esc(x.nome)}</td><td>${brl(x.preco_centavos)}</td>
+      <td class="${x.estoque <= x.estoque_minimo ? "low" : ""}">${x.estoque}</td><td>${x.estoque_minimo}</td></tr>`).join("");
+    const opts = prods.map((x) => `<option value="${x.id}">${esc(x.nome)}</option>`).join("");
+    $("#sel-prod").innerHTML = opts; $("#sel-prod2").innerHTML = opts;
+    $("#t-ag").innerHTML = p.agenda.map((a) => `<tr><td>${esc(a.inicio)}</td><td>${esc(a.fim)}</td><td>${esc(a.servico)}</td>
+      <td>${esc(a.recurso)}</td><td>${esc(a.status)}</td></tr>`).join("");
+    say("");
+  } catch (e) { say("Erro: " + e.message, true); }
+}
+
+const form = (id, fn) => $(id).onsubmit = async (ev) => {
+  ev.preventDefault();
+  const d = Object.fromEntries(new FormData(ev.target));
+  try { await fn(d); ev.target.reset(); await load(); } catch (e) { say("Erro: " + e.message, true); }
+};
+form("#f-prod", (d) => api("/produtos", { method: "POST", body: JSON.stringify({ sku: d.sku, nome: d.nome, ncm: d.ncm,
+  preco_centavos: Math.round(parseFloat(d.preco.replace(",", ".")) * 100) }) }));
+form("#f-mov", (d) => api("/estoque/movimentos", { method: "POST", body: JSON.stringify({ produto_id: +d.produto_id,
+  tipo: d.tipo, quantidade: +d.quantidade, motivo: d.motivo }) }));
+form("#f-ag", (d) => api("/agenda", { method: "POST", body: JSON.stringify(d) }));
+form("#f-venda", async (d) => {
+  const v = await api("/vendas", { method: "POST", body: JSON.stringify({ itens: [{ produto_id: +d.produto_id, quantidade: +d.quantidade }] }) });
+  $("#venda-res").innerHTML = `Venda ${v.id}: ${brl(v.total_centavos)} <button class="primary" id="b-nfe">Gerar NF-e</button>`;
+  $("#b-nfe").onclick = async () => {
+    try { const n = await api(`/vendas/${v.id}/nfe`, { method: "POST" });
+      $("#venda-res").innerHTML = `NF-e ${n.numero} gerada. Chave: <code>${esc(n.chave)}</code> (${n.assinada ? "assinada" : "sem assinatura"}, ${esc(n.ambiente)})`;
+    } catch (e) { say("Erro: " + e.message, true); }
+  };
+});
+load();
+</script>
+</body>
+</html>
